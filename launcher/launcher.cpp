@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "resource_ids.h"
+#include "../game_protocol.h"
 
 namespace {
 
@@ -40,6 +41,7 @@ struct Options {
     fs::path halo;
     bool vr = true;
     bool supersampling = true;
+    int gameplayHz = txk::defaultGameplayHz;
 };
 
 struct Launch {
@@ -283,7 +285,11 @@ std::unique_ptr<Launch> launchGame(const fs::path& profile, const Options& optio
     std::wstring command = quoted(executable);
     if (options.vr) {
         command += L" --game " + quoted(game) + L" 0 auto " + (options.supersampling ? L"2" : L"1");
+        command += L" --gameplay-hz ";
+    } else {
+        command += L" --txk-gameplay-hz ";
     }
+    command += std::to_wstring(options.gameplayHz);
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     launch->log = profile / (options.vr ? L"openxr.log" : L"monitor.log");
     Handle log(CreateFileW(launch->log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security,
@@ -648,6 +654,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             else if (flag == L"--halo") options.halo = fs::absolute(value);
             else if (flag == L"--launch" && (value == L"vr" || value == L"monitor")) options.vr = value == L"vr";
             else if (flag == L"--ssaa" && (value == L"on" || value == L"off")) options.supersampling = value == L"on";
+            else if (flag == L"--gameplay-hz") {
+                options.gameplayHz = txk::parseGameplayHz(value);
+                if (!options.gameplayHz) throw std::runtime_error("--gameplay-hz accepts 60 or 75.");
+            }
             else throw std::runtime_error("Unrecognized launcher option or value.");
         }
         if (!options.source.empty()) {

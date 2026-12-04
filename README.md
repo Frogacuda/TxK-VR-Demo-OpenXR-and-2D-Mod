@@ -13,6 +13,8 @@ The hardware line shows the headset name reported by OpenXR. Use **Refresh** aft
 
 In VR, press **LB** to recenter your position and heading. **Start** pauses and resumes gameplay, and **Y** quits from the title screen.
 
+Gameplay defaults to 60 ticks per second in VR and Monitor mode. Rendering follows the display refresh rate.
+
 ## Direct launch
 
 These commands skip the launcher window and use the supplied source for that run.
@@ -21,6 +23,8 @@ These commands skip the launcher window and use the supplied source for that run
 TxKLauncher.exe --launch vr --source "D:\Games\TxK VR Demo" --ssaa on
 TxKLauncher.exe --launch monitor --source "D:\Games\TxK VR Demo"
 ```
+
+Add `--gameplay-hz 75` to either command to run gameplay at 75 ticks per second for that launch. Omit the flag or use `--gameplay-hz 60` for the default speed.
 
 `--source` also accepts the path to the original `TxK-DK2.exe`. Omit it to use the folder selected in the launcher. Use `--ssaa off` for 1× in VR. The default data folder is `%LOCALAPPDATA%\TxK Mod`. Use `--data-dir "D:\TxK Mod"` for a separate profile. Direct launches return the game's exit code and write logs in the data folder.
 

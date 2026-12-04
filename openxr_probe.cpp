@@ -68,7 +68,7 @@ struct Probe {
     }
 
     int run(const wchar_t* textureProducer, unsigned presentSeconds, bool liveGame,
-            bool viewSizesOnly, txk::RenderSize size, bool automaticSize) {
+            bool viewSizesOnly, txk::RenderSize size, bool automaticSize, int gameplayHz) {
         uint32_t count = 0;
         checkXr(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr),
                 "Enumerate runtime extensions");
@@ -196,7 +196,7 @@ struct Probe {
                 throw std::runtime_error("The runtime does not support the selected TxK projection color format");
             }
             return presentTxk(instance, session, device.Get(), textureProducer, presentSeconds, size, format,
-                              headsetAudio);
+                              headsetAudio, gameplayHz);
         }
         if (textureProducer) {
             const auto texture = verifySharedTexture(device.Get(), requirements.adapterLuid, textureProducer);
@@ -217,11 +217,20 @@ int wmain(int argc, wchar_t** argv) {
     const bool liveGame = argc >= 2 && std::wcscmp(argv[1], L"--game") == 0;
     const bool verifyGame = argc >= 2 && std::wcscmp(argv[1], L"--verify-game") == 0;
     const bool viewSizes = argc >= 2 && std::wcscmp(argv[1], L"--view-sizes") == 0;
+    int gameplayHz = txk::defaultGameplayHz;
+    if (liveGame && argc >= 6 && std::wcscmp(argv[argc - 2], L"--gameplay-hz") == 0) {
+        gameplayHz = txk::parseGameplayHz(argv[argc - 1]);
+        if (!gameplayHz) {
+            std::fprintf(stderr, "--gameplay-hz accepts 60 or 75.\n");
+            return 1;
+        }
+        argc -= 2;
+    }
     if ((argc > 1 && sizeof(void*) != 8) || (liveGame && (argc < 4 || argc > 6)) ||
         (verifyGame && (argc < 3 || argc > 5)) || (viewSizes && argc != 2) ||
         (!liveGame && !verifyGame && !viewSizes && argc > 3)) {
         std::fprintf(stderr, "Usage: txk_openxr_probe [producer [seconds]] | --view-sizes | "
-                     "--game executable seconds (0 for untimed) [auto|WIDTHxHEIGHT [1|2]] | "
+                     "--game executable seconds (0 for untimed) [auto|WIDTHxHEIGHT [1|2]] [--gameplay-hz 60|75] | "
                      "--verify-game executable [WIDTHxHEIGHT [1|2]]\n");
         return 1;
     }
@@ -246,7 +255,7 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
         const wchar_t* executable = liveGame ? argv[2] : (argc >= 2 && !viewSizes ? argv[1] : nullptr);
-        return Probe{}.run(executable, presentSeconds, liveGame, viewSizes, size, automaticSize);
+        return Probe{}.run(executable, presentSeconds, liveGame, viewSizes, size, automaticSize, gameplayHz);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "Probe stopped: %s\n", error.what());
         return 1;

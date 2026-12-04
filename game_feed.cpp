@@ -69,7 +69,7 @@ struct GameFeed::State {
 };
 
 GameFeed::GameFeed(ID3D11Device* device, const wchar_t* executable, const Fov (&fov)[2], RenderSize size,
-                   const std::wstring& audioDevice, bool fixedClock)
+                   const std::wstring& audioDevice, bool fixedClock, int gameplayHz)
     : state(std::make_unique<State>()) {
     auto& s = *state;
     if (!size.valid()) throw std::invalid_argument("Unsupported TxK eye dimensions or supersampling");
@@ -148,6 +148,7 @@ GameFeed::GameFeed(ID3D11Device* device, const wchar_t* executable, const Fov (&
         }
     }
 
+    arguments += L" --txk-gameplay-hz " + std::to_wstring(gameplayHz);
     s.job.reset(CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lifetime{};
     lifetime.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;

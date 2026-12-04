@@ -1,14 +1,20 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 namespace txk {
 
 constexpr unsigned pixelBytes = 4;
 constexpr int maxTextureSide = 8192;
-// The original loop stepped once per frame. The DK2's 75 Hz low-persistence
-// mode is the reference for fixed simulation pacing in the port.
-constexpr int legacyTicksPerSecond = 75;
+constexpr int defaultGameplayHz = 60;
+constexpr int alternateGameplayHz = 75;
+
+constexpr int parseGameplayHz(std::wstring_view value) {
+    if (value == L"60") return defaultGameplayHz;
+    if (value == L"75") return alternateGameplayHz;
+    return 0;
+}
 // The game opened the inherited GPU texture rather than exporting a legacy token.
 constexpr std::uint32_t hostTextureToken = 0xffffffffu;
 

@@ -75,7 +75,6 @@ struct BackgroundStep {
 };
 struct BackgroundClock {
     using Clock = std::chrono::steady_clock;
-    using Ticks = std::chrono::duration<double, std::ratio<1, txk::legacyTicksPerSecond>>;
     Clock::time_point lastFrame{};
     double untilTrailSample = 1;
     std::array<BackgroundStep, 4> steps{};
@@ -96,8 +95,8 @@ struct BackgroundClock {
         }
     }
 
-    void beginFrame(Clock::time_point now) {
-        double elapsed = Ticks(now - lastFrame).count();
+    void beginFrame(Clock::time_point now, int gameplayHz) {
+        double elapsed = std::chrono::duration<double>(now - lastFrame).count() * gameplayHz;
         if (lastFrame == Clock::time_point{} || elapsed > 3) {
             // A stalled renderer resumes at normal speed instead of
             // replaying the time during which it could not draw.
@@ -115,9 +114,19 @@ struct BackgroundClock {
     }
 };
 
+int gameCommandLineRate() {
+    constexpr auto flag = L" --txk-gameplay-hz ";
+    const auto* argument = std::wcsstr(GetCommandLineW(), flag);
+    if (!argument) return txk::defaultGameplayHz;
+    const std::wstring_view value(argument + std::wcslen(flag));
+    const int rate = txk::parseGameplayHz(value.substr(0, value.find_first_of(L" \t")));
+    return rate ? rate : txk::defaultGameplayHz;
+}
+
 struct LiveGame {
     using Clock = std::chrono::steady_clock;
-    static constexpr auto tickPeriod = std::chrono::nanoseconds(1'000'000'000) / txk::legacyTicksPerSecond;
+    const int gameplayHz = gameCommandLineRate();
+    const std::chrono::nanoseconds tickPeriod = std::chrono::nanoseconds(1'000'000'000) / gameplayHz;
 
     txk::RenderSize size;
     txk::Exchange* exchange = nullptr;
@@ -421,7 +430,7 @@ struct LiveGame {
                 std::fprintf(log, "TxK source %ux%u, format %u, samples %u, feature level %#x, device flags %#x.\n",
                              sourceDesc.Width, sourceDesc.Height, sourceDesc.Format, sourceDesc.SampleDesc.Count,
                              device->GetFeatureLevel(), device->GetCreationFlags());
-                if (presenting) std::fprintf(log, "TxK fixed gameplay clock: %d Hz.\n", txk::legacyTicksPerSecond);
+                if (presenting) std::fprintf(log, "TxK fixed gameplay clock: %d Hz.\n", gameplayHz);
                 ComPtr<IDXGIDevice> dxgi;
                 ComPtr<IDXGIAdapter> adapter;
                 DXGI_ADAPTER_DESC adapterInfo{};
@@ -1239,7 +1248,7 @@ static void updateBackgroundVectorLayer(std::byte* layer) {
 }
 
 // These two presentation-only effects consume the same slices. The native
-// trail ring advances on 75 Hz time boundaries even when motion uses a partial
+// trail ring advances on gameplay tick boundaries even when motion uses a partial
 // step. Both eyes draw the same state through the game's untouched geometry path.
 static void stepBackground(bool vectors, std::byte* object, std::uint32_t& randomState) {
     if (!live.background.count) return;
@@ -1298,7 +1307,7 @@ static void advanceBackgroundForFrame(bool presenting) {
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     auto* game = *reinterpret_cast<std::byte**>(base + 0x19381c);
     if (!game || (game[0x64] & std::byte{0x81}) != std::byte{}) return;
-    live.background.beginFrame(LiveGame::Clock::now());
+    live.background.beginFrame(LiveGame::Clock::now(), live.gameplayHz);
     stepBackground(false, game + 0x7888, live.background.emitterSeed);
 }
 

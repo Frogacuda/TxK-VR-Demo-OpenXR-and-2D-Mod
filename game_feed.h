@@ -11,7 +11,8 @@ namespace txk {
 class GameFeed {
 public:
     GameFeed(ID3D11Device* device, const wchar_t* executable, const Fov (&fov)[2], RenderSize size,
-             const std::wstring& audioDevice = {}, bool fixedClock = false);
+             const std::wstring& audioDevice = {}, bool fixedClock = false,
+             int gameplayHz = defaultGameplayHz);
     ~GameFeed();
 
     void request(const Pose (&eyes)[2], const Pose& head, const Fov* fov = nullptr);

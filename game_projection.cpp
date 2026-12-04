@@ -75,6 +75,7 @@ struct Projection {
     XrSession session;
     txk::RenderSize size;
     bool headsetAudio;
+    int gameplayHz;
     XrSpace local = XR_NULL_HANDLE;
     XrSpace view = XR_NULL_HANDLE;
     std::array<EyeSwapchain, 2> swapchains;
@@ -217,7 +218,7 @@ struct Projection {
                              eye, fov[eye].up, fov[eye].down, fov[eye].left, fov[eye].right);
             }
             game = std::make_unique<txk::GameFeed>(device, executable, fov, size,
-                                                   queryTxkAudioDevice(instance, headsetAudio), true);
+                                                   queryTxkAudioDevice(instance, headsetAudio), true, gameplayHz);
             std::fprintf(stderr, "Started TxK at %d x %d per eye (%dx rendering).\n",
                          size.width, size.height, size.scale);
         }
@@ -277,7 +278,7 @@ struct Projection {
             (reportedPeriod == 0 || std::abs(state.predictedDisplayPeriod - reportedPeriod) > 250'000)) {
             reportedPeriod = state.predictedDisplayPeriod;
             std::fprintf(stderr, "OpenXR application cadence: %.2f Hz. TxK gameplay clock: %d Hz.\n",
-                         1e9 / reportedPeriod, txk::legacyTicksPerSecond);
+                         1e9 / reportedPeriod, gameplayHz);
         }
         XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
         check(xrBeginFrame(session, &begin), "Begin TxK OpenXR frame");
@@ -342,8 +343,8 @@ struct Projection {
 
 int presentTxk(XrInstance instance, XrSession session, ID3D11Device* device,
                const wchar_t* executable, unsigned seconds, txk::RenderSize size, DXGI_FORMAT format,
-               bool headsetAudio) {
-    Projection projection{instance, session, size, headsetAudio};
+               bool headsetAudio, int gameplayHz) {
+    Projection projection{instance, session, size, headsetAudio, gameplayHz};
     projection.initialize(device, format);
     std::fprintf(stderr, "TxK projection input color: %s.\n",
                  format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? "sRGB" : "linear");
