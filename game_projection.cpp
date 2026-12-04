@@ -92,6 +92,30 @@ struct Projection {
     unsigned submitted = 0;
     unsigned freshSubmissions = 0;
     XrDuration reportedPeriod = 0;
+    Clock::time_point deliveryStart{};
+    unsigned intervalSubmissions = 0;
+    unsigned intervalFresh = 0;
+
+    void reportDelivery(bool showing, bool fresh) {
+        if (!showing) {
+            deliveryStart = {};
+            intervalSubmissions = intervalFresh = 0;
+            return;
+        }
+        const auto now = Clock::now();
+        if (deliveryStart == Clock::time_point{}) {
+            deliveryStart = now;
+            return;
+        }
+        ++intervalSubmissions;
+        if (fresh) ++intervalFresh;
+        const auto elapsed = std::chrono::duration<double>(now - deliveryStart).count();
+        if (elapsed < 5) return;
+        std::fprintf(stderr, "TxK delivery: %.1f fresh FPS / %.1f submitted FPS (%u/%u frames).\n",
+                     intervalFresh / elapsed, intervalSubmissions / elapsed, intervalFresh, intervalSubmissions);
+        deliveryStart = now;
+        intervalSubmissions = intervalFresh = 0;
+    }
 
     ~Projection() {
         for (const auto& eye : swapchains) {
@@ -307,6 +331,7 @@ struct Projection {
         check(xrEndFrame(session, &end), "Submit TxK projection frame");
         if (end.layerCount && submitted++ == 0) std::fprintf(stderr, "First live TxK projection accepted.\n");
         if (end.layerCount && fresh) ++freshSubmissions;
+        reportDelivery(end.layerCount != 0, fresh);
         const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
         if (end.layerCount && down && !captureKeyDown) captureFrame(executable);
         captureKeyDown = down;

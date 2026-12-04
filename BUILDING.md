@@ -20,7 +20,7 @@ The original demo directory is read during patch generation. The build checks th
 Build the Windows ZIP from a completed Release build using the allowlisted packaging script.
 
 ```powershell
-.\release\Package-Windows.ps1 -LauncherExe .\build-x64\Release\TxKLauncher.exe -OutputDirectory .\out -Version 0.1.0-preview.1
+.\release\Package-Windows.ps1 -LauncherExe .\build-x64\Release\TxKLauncher.exe -OutputDirectory .\out -Version 0.1.0
 ```
 
 The ZIP contains the launcher, the approved halo, the player README, and notices. The OpenXR dependency is pinned as a Git submodule to the revision used by the launcher build.

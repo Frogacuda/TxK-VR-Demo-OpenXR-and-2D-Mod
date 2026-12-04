@@ -126,7 +126,7 @@ GameFeed::GameFeed(ID3D11Device* device, const wchar_t* executable, const Fov (&
     }
 
     WinHandle offeredHandle{nullptr, &CloseHandle};
-    if (GetEnvironmentVariableW(L"TXK_TRY_GPU_TRANSFER", nullptr, 0)) {
+    if (!GetEnvironmentVariableW(L"TXK_FORCE_CPU_TRANSFER", nullptr, 0)) {
         auto offer = desc;
         offer.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
         HANDLE handle = nullptr;
@@ -270,19 +270,20 @@ int verifyGameFeed(const wchar_t* executable, RenderSize size) {
     const bool powerupAudit = GetEnvironmentVariableW(L"TXK_AUDIT_LIVE_POWERUP", nullptr, 0) != 0;
     const bool scoreAudit = GetEnvironmentVariableW(L"TXK_AUDIT_LIVE_SCORE", nullptr, 0) != 0;
     const int frameCount = scoreAudit ? 295 : (powerupAudit ? 260 : 100);
-    const auto start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point start{};
     for (int frame = 0; frame < frameCount; ++frame) {
         const float x = frame < frameCount / 2 ? 0 : 0.1f;
         const Pose head{{0, 0, 0, 1}, {x, 0, 0}};
         const Pose eyes[2]{{{0, 0, 0, 1}, {x - 0.032f, 0, 0}}, {{0, 0, 0, 1}, {x + 0.032f, 0, 0}}};
         game.request(eyes, head);
         if (!game.receive(frame == 0 ? 12000 : 2000)) throw std::runtime_error("Timed out receiving TxK frame");
+        if (frame == 0) start = std::chrono::steady_clock::now();
     }
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-
     context->CopyResource(readback.Get(), game.resolved());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     check(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Read resolved TxK frame");
+    // Include completion, not just submission of the last queued GPU frame.
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     std::array<unsigned, 2> visible{};
     unsigned different = 0;
     for (UINT y = 0; y < desc.Height; ++y) {
@@ -303,9 +304,11 @@ int verifyGameFeed(const wchar_t* executable, RenderSize size) {
     if (captureLength && (captureLength >= 1024 || !game.saveResolvedFrame(capturePath, desc.Format))) {
         throw std::runtime_error("Could not write TxK verification capture");
     }
-    std::printf("Received %d TxK frames in %.2f s at %d x %d per eye (%dx rendering). "
+    std::printf("Received %d consecutive TxK frames after startup in %.2f s (%.1f frames/s) "
+                "at %d x %d per eye (%dx rendering). "
                 "Nonblack pixels: %u left, %u right. Distinct eye pixels: %u.\n",
-                frameCount, elapsed, size.width, size.height, size.scale, visible[0], visible[1], different);
+                frameCount - 1, elapsed, (frameCount - 1) / elapsed,
+                size.width, size.height, size.scale, visible[0], visible[1], different);
     return 0;
 }
 

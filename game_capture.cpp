@@ -31,6 +31,28 @@ constexpr int baseEyeSize = txk::RenderSize{}.width;
 using txk::Fov;
 using txk::Pose;
 
+Pose uprightOrigin(const Pose& head, const Pose& previousOrigin) {
+    using namespace DirectX;
+    Pose origin = head;
+    const auto orientation = XMVectorSet(head.quaternion[0], head.quaternion[1],
+                                         head.quaternion[2], head.quaternion[3]);
+    const auto forward = XMVector3Rotate(XMVectorSet(0, 0, -1, 0), orientation);
+    const float x = XMVectorGetX(forward);
+    const float z = XMVectorGetZ(forward);
+    // At vertical gaze the horizontal heading is undefined. Keep the last
+    // heading (initially OpenXR LOCAL forward) while still resetting position.
+    if (x * x + z * z < 1e-4f) {
+        std::memcpy(origin.quaternion, previousOrigin.quaternion, sizeof(origin.quaternion));
+    } else {
+        const float halfYaw = 0.5f * std::atan2(-x, -z);
+        origin.quaternion[0] = 0;
+        origin.quaternion[1] = std::sin(halfYaw);
+        origin.quaternion[2] = 0;
+        origin.quaternion[3] = std::cos(halfYaw);
+    }
+    return origin;
+}
+
 Pose relativePose(const Pose& pose, const Pose& origin) {
     using namespace DirectX;
     const auto rotation = XMVectorSet(pose.quaternion[0], pose.quaternion[1],
@@ -46,6 +68,52 @@ Pose relativePose(const Pose& pose, const Pose& origin) {
              XMVectorGetZ(localRotation), XMVectorGetW(localRotation)},
             {XMVectorGetX(localPosition), XMVectorGetY(localPosition), XMVectorGetZ(localPosition)}};
 }
+
+struct BackgroundStep {
+    float ticks;
+    bool sampleTrail;
+};
+struct BackgroundClock {
+    using Clock = std::chrono::steady_clock;
+    using Ticks = std::chrono::duration<double, std::ratio<1, txk::legacyTicksPerSecond>>;
+    Clock::time_point lastFrame{};
+    double untilTrailSample = 1;
+    std::array<BackgroundStep, 4> steps{};
+    unsigned count = 0;
+    bool active = false;
+    bool updating = false;
+    bool sampleTrail = true;
+    float stepTicks = 1;
+    std::uint32_t emitterSeed = 1;
+    std::array<std::uint32_t, 2> vectorSeed{2, 3};
+
+    void beginPass(bool enabled) {
+        active = enabled;
+        count = 0;
+        if (!enabled) {
+            lastFrame = {};
+            untilTrailSample = 1;
+        }
+    }
+
+    void beginFrame(Clock::time_point now) {
+        double elapsed = Ticks(now - lastFrame).count();
+        if (lastFrame == Clock::time_point{} || elapsed > 3) {
+            // A stalled renderer resumes at normal speed instead of
+            // replaying the time during which it could not draw.
+            elapsed = 1;
+            untilTrailSample = 1;
+        }
+        lastFrame = now;
+        while (elapsed > 1e-6 && count < steps.size()) {
+            const bool sample = elapsed >= untilTrailSample;
+            const double slice = sample ? untilTrailSample : elapsed;
+            steps[count++] = {static_cast<float>(slice), sample};
+            elapsed -= slice;
+            untilTrailSample = sample ? 1 : untilTrailSample - slice;
+        }
+    }
+};
 
 struct LiveGame {
     using Clock = std::chrono::steady_clock;
@@ -77,15 +145,16 @@ struct LiveGame {
     Clock::time_point nextDesktopRefreshCheck{};
     bool desktopPassScheduled = false;
     bool submitDesktopFrame = true;
+    BackgroundClock background;
     std::byte* retainedPlayerDraw = nullptr;
-    bool gameplayDrawTrial = false;
+    bool independentGameplayDraw = false;
     std::uint32_t* redrawRandomState = nullptr;
     std::uint32_t simulationRandomState = 0;
     std::uint32_t drawRandomSeed = 0;
     std::uint32_t lastGeometrySlot = 0;
     bool recenterPending = false;
     bool recentered = false;
-    Pose origin{};
+    Pose origin{{0, 0, 0, 1}, {0, 0, 0}};
     Pose head{{0, 0, 0, 1}, {0, 0, 0}};
     Pose eyes[2]{{{0, 0, 0, 1}, {-0.032f, 0, 0}}, {{0, 0, 0, 1}, {0.032f, 0, 0}}};
 
@@ -151,7 +220,7 @@ struct LiveGame {
         eyes[1] = exchange->eyes[1];
         head = exchange->head;
         if (recenterPending) {
-            origin = head;
+            origin = uprightOrigin(head, origin);
             recenterPending = false;
             recentered = true;
             if (auto* log = std::fopen("txk-live.log", "a")) {
@@ -374,7 +443,6 @@ struct LiveGame {
             sharedDesc.Format = sourceDesc.Format;
             sharedDesc.SampleDesc.Count = 1;
             sharedDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            sharedDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
             HRESULT result = S_OK;
             if (offeredTexture) {
                 ComPtr<ID3D11Device1> device1;
@@ -388,25 +456,11 @@ struct LiveGame {
                 if (SUCCEEDED(result)) {
                     exchange->textureHandle = txk::hostTextureToken;
                 } else {
-                    report(result, "Open launcher-owned GPU texture");
                     texture.Reset();
                 }
             }
             if (!exchange->textureHandle) {
-                result = device->CreateTexture2D(&sharedDesc, nullptr, &texture);
-                if (SUCCEEDED(result)) {
-                    ComPtr<IDXGIResource> resource;
-                    HANDLE shared = nullptr;
-                    result = texture.As(&mutex);
-                    if (SUCCEEDED(result)) result = texture.As(&resource);
-                    if (SUCCEEDED(result)) result = resource->GetSharedHandle(&shared);
-                    if (SUCCEEDED(result)) {
-                        exchange->textureHandle = reinterpret_cast<std::uintptr_t>(shared);
-                    }
-                }
-            }
-            if (!exchange->textureHandle) {
-                report(result, "Shared texture unavailable, using CPU transfer");
+                if (FAILED(result)) report(result, "Open shared GPU texture, using CPU transfer");
                 auto stagingDesc = sharedDesc;
                 stagingDesc.Usage = D3D11_USAGE_STAGING;
                 stagingDesc.BindFlags = stagingDesc.MiscFlags = 0;
@@ -835,6 +889,14 @@ void saveScorePass(const EyeTexture* eyes) {
 
 #define BRIDGE_EXPORT extern "C" __declspec(dllexport)
 
+BRIDGE_EXPORT HRESULT WINAPI TxkCreateGraphicsFactory(REFIID iid, void** output) {
+    // The original enumerates adapters through DXGI 1.0. Devices created from
+    // those adapters cannot open the keyed textures used by our frame exchange.
+    ComPtr<IDXGIFactory1> factory;
+    const auto result = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    return SUCCEEDED(result) ? factory->QueryInterface(iid, output) : result;
+}
+
 BRIDGE_EXPORT BOOL WINAPI TxkDesktopRect(HWND desktop, RECT* bounds) {
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode);
@@ -1042,7 +1104,7 @@ BRIDGE_EXPORT void* __cdecl TxkTrackingState(void* output, const void*, double) 
 }
 
 // These entry points are used only by the opt-in executable's main-loop and draw guards.
-static bool startGamePass(std::byte* game, bool tryGameplay, bool desktop = false) {
+static bool startGamePass(std::byte* game, bool tryGameplay, bool desktop = false, bool adaptiveBackground = false) {
     if (!game) return true;
     std::uint32_t mode{};
     std::memcpy(&mode, game + 0x64, sizeof(mode));
@@ -1050,6 +1112,7 @@ static bool startGamePass(std::byte* game, bool tryGameplay, bool desktop = fals
     const bool gameplay = tryGameplay && (mode & 0xff) == 0 &&
         !*reinterpret_cast<std::byte* const*>(game + 0x70c8);
     const bool simulation = desktop ? live.startDesktopPass(title || gameplay) : live.startPass(title || gameplay);
+    live.background.beginPass(adaptiveBackground && (desktop || live.presenting) && (title || gameplay));
     if (!simulation) {
         // The right eye consumes the title draw request. Renew it for extra draws.
         if (title) game[0x7890] = std::byte{1};
@@ -1069,7 +1132,7 @@ static bool startGamePass(std::byte* game, bool tryGameplay, bool desktop = fals
         player[0x40c] = std::byte{0};
         live.retainedPlayerDraw = nullptr;
     }
-    live.gameplayDrawTrial = (desktop || live.presenting) && gameplay;
+    live.independentGameplayDraw = (desktop || live.presenting) && gameplay;
     return true;
 }
 
@@ -1089,41 +1152,189 @@ BRIDGE_EXPORT int __cdecl TxkStartDesktopGameplayPass(std::byte* game) {
     return startGamePass(game, true, true);
 }
 
+BRIDGE_EXPORT int __cdecl TxkStartAdaptiveGameplayPass(std::byte* game) {
+    return startGamePass(game, true, false, true);
+}
+
+BRIDGE_EXPORT int __cdecl TxkStartAdaptiveDesktopGameplayPass(std::byte* game) {
+    return startGamePass(game, true, true, true);
+}
+
 BRIDGE_EXPORT int __cdecl TxkRetainPlayerDraw(std::byte* player) {
-    if (!live.gameplayDrawTrial) return 0;
+    if (!live.independentGameplayDraw) return 0;
     live.retainedPlayerDraw = player;
     return 1;
 }
 
 BRIDGE_EXPORT int __cdecl TxkEndParticleLists() {
-    return !live.gameplayDrawTrial;
+    return !live.independentGameplayDraw;
+}
+
+BRIDGE_EXPORT int __cdecl TxkUseStockBackgroundUpdate() {
+    return !live.background.active;
+}
+
+BRIDGE_EXPORT int __cdecl TxkBackgroundReferenceSample() {
+    return !live.background.updating || live.background.sampleTrail;
+}
+
+BRIDGE_EXPORT const double* __cdecl TxkBackgroundTrail(const std::byte* particle, unsigned index) {
+    using Position = std::array<double, 3>;
+    const auto sample = [particle](unsigned slot) {
+        return reinterpret_cast<const double*>(particle + 0x150 + (slot & 255) * sizeof(Position));
+    };
+    const double* older = sample(index);
+    if (!live.background.active || !live.background.count) return older;
+    const auto length = *reinterpret_cast<const unsigned*>(particle + 0x1d5c);
+    const auto available = *reinterpret_cast<const unsigned*>(particle + 0x1d54);
+    if (length >= available) return older;
+
+    if (length == 0) return reinterpret_cast<const double*>(particle + 0x20);
+    const double fraction = 1 - live.background.untilTrailSample;
+    if (fraction <= 0) return older;
+    const auto* newer = sample(index + 1);
+    // The native draw consumes this XYZ immediately. Leave particle state and
+    // its ring untouched so the second eye and the next update see the same data.
+    static Position position;
+    for (unsigned i = 0; i < position.size(); ++i) {
+        position[i] = older[i] + fraction * (newer[i] - older[i]);
+    }
+    return position.data();
+}
+
+BRIDGE_EXPORT void __cdecl TxkBackgroundOscillators(std::byte* particle) {
+    // These eight phase increments are expressed in legacy ticks. Depth,
+    // opacity and rotation already take the emitter's elapsed-time scalar.
+    auto* rates = reinterpret_cast<float*>(particle + 0x1d80);
+    std::array<float, 8> saved{};
+    const bool adapt = live.background.updating && live.background.stepTicks != 1;
+    if (adapt) {
+        std::memcpy(saved.data(), rates, sizeof(saved));
+        for (unsigned i = 0; i < saved.size(); ++i) rates[i] = saved[i] * live.background.stepTicks;
+    }
+    static const auto update = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + 0x51840;
+    __asm {
+        mov eax, particle
+        call update
+    }
+    if (adapt) std::memcpy(rates, saved.data(), sizeof(saved));
+}
+
+static std::uint32_t& gameRandomSeed() {
+    // The original Visual C++ runtime keeps rand()'s seed in thread-local data.
+    using GetThreadData = std::byte* (__cdecl *)();
+    static const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto threadData = reinterpret_cast<GetThreadData>(base + 0xbdf22);
+    return *reinterpret_cast<std::uint32_t*>(threadData() + 0x14);
+}
+
+static void updateBackgroundVectorLayer(std::byte* layer) {
+    static const auto update = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + 0x38890;
+    __asm {
+        push esi
+        mov esi, layer
+        call update
+        pop esi
+    }
+}
+
+// These two presentation-only effects consume the same slices. The native
+// trail ring advances on 75 Hz time boundaries even when motion uses a partial
+// step. Both eyes draw the same state through the game's untouched geometry path.
+static void stepBackground(bool vectors, std::byte* object, std::uint32_t& randomState) {
+    if (!live.background.count) return;
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    auto* effects = *reinterpret_cast<std::byte**>(base + 0x1937dc);
+    if (!effects || (effects[0x64] & std::byte{1}) != std::byte{}) return;
+    auto& timeScale = *reinterpret_cast<float*>(effects + 0x98);
+    const float legacyScale = timeScale;
+    using UpdateList = void (__stdcall *)(std::byte*);
+    const auto updateList = reinterpret_cast<UpdateList>(base + 0x31d20);
+    auto& seed = gameRandomSeed();
+    const auto savedSeed = seed;
+    seed = randomState;
+    live.background.updating = true;
+    for (unsigned i = 0; i < live.background.count; ++i) {
+        const auto step = live.background.steps[i];
+        live.background.sampleTrail = step.sampleTrail;
+        live.background.stepTicks = step.ticks;
+        timeScale = legacyScale * step.ticks;
+        if (vectors) {
+            updateBackgroundVectorLayer(object);
+        } else {
+            struct EmitterRate { std::byte* emitter; double angularRate; };
+            std::array<EmitterRate, 4> rates{};
+            unsigned used = 0;
+            for (auto* emitter = *reinterpret_cast<std::byte**>(object); emitter && used < rates.size();
+                 emitter = *reinterpret_cast<std::byte**>(emitter + 0xc)) {
+                // The native list advances its particles before recalculating
+                // this scalar for spawning. Prime it with this slice's time.
+                *reinterpret_cast<float*>(emitter + 0x424) =
+                    *reinterpret_cast<const float*>(emitter + 0x40c) * timeScale;
+                auto& angularRate = *reinterpret_cast<double*>(emitter + 0xa8);
+                rates[used++] = {emitter, angularRate};
+                angularRate *= step.ticks;
+            }
+            updateList(object);
+            for (auto* emitter = *reinterpret_cast<std::byte**>(object); emitter;
+                 emitter = *reinterpret_cast<std::byte**>(emitter + 0xc)) {
+                for (unsigned j = 0; j < used; ++j) {
+                    if (rates[j].emitter == emitter) {
+                        *reinterpret_cast<double*>(emitter + 0xa8) = rates[j].angularRate;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    live.background.updating = false;
+    timeScale = legacyScale;
+    randomState = seed;
+    seed = savedSeed;
+}
+
+static void advanceBackgroundForFrame(bool presenting) {
+    if (!live.background.active || !presenting) return;
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    auto* game = *reinterpret_cast<std::byte**>(base + 0x19381c);
+    if (!game || (game[0x64] & std::byte{0x81}) != std::byte{}) return;
+    live.background.beginFrame(LiveGame::Clock::now());
+    stepBackground(false, game + 0x7888, live.background.emitterSeed);
+}
+
+BRIDGE_EXPORT void __cdecl TxkBackgroundVectors(std::byte* vectorLayer) {
+    if (live.background.active) {
+        const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        const auto* game = *reinterpret_cast<std::byte* const*>(base + 0x19381c);
+        stepBackground(true, vectorLayer, live.background.vectorSeed[vectorLayer == game + 0x420]);
+    } else if (!live.renderOnly) {
+        updateBackgroundVectorLayer(vectorLayer);
+    }
 }
 
 static void prepareGameplayDraw() {
-    if (!live.gameplayDrawTrial) return;
-    // The game's Visual C++ rand() reads the seed in this thread's CRT data.
+    if (!live.independentGameplayDraw) return;
     // Extra draws can use random effects without consuming simulation randomness.
-    using GetThreadData = std::byte* (__cdecl *)();
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    const auto threadData = reinterpret_cast<GetThreadData>(base + 0xbdf22);
-    auto* seed = reinterpret_cast<std::uint32_t*>(threadData() + 0x14);
+    auto& seed = gameRandomSeed();
     auto* renderer = *reinterpret_cast<std::byte**>(base + 0x193824);
     auto& geometrySlot = *reinterpret_cast<std::uint32_t*>(renderer + 0x20f0);
     if (live.renderOnly) {
-        live.simulationRandomState = *seed;
-        *seed = live.drawRandomSeed;
-        live.redrawRandomState = seed;
+        live.simulationRandomState = seed;
+        seed = live.drawRandomSeed;
+        live.redrawRandomState = &seed;
         // The legacy loop advances this ring after Submit. Use the same
         // geometry slot until the next simulation tick generates new data.
         geometrySlot = live.lastGeometrySlot;
     } else {
-        live.drawRandomSeed = *seed;
+        live.drawRandomSeed = seed;
         live.lastGeometrySlot = geometrySlot;
     }
 }
 
 BRIDGE_EXPORT void __cdecl TxkPrepareDesktopDraw() {
     prepareGameplayDraw();
+    advanceBackgroundForFrame(live.submitDesktopFrame);
 }
 
 BRIDGE_EXPORT int __cdecl TxkIsSimulation() {
@@ -1134,6 +1345,7 @@ BRIDGE_EXPORT void* __cdecl TxkBeginFrame(void* output, const void*, unsigned) {
     if (live.exchange) {
         prepareGameplayDraw();
         live.begin();
+        advanceBackgroundForFrame(live.requested);
         if (live.requested && liveEyeDescriptions) {
             for (int eye = 0; eye < 2; ++eye) {
                 setEyeFov(liveEyeDescriptions[eye], live.exchange->fov[eye]);

@@ -197,7 +197,7 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
     def branch(opcode, target):
         code.extend(bytes((0x0f, opcode)) + struct.pack("<i", target - address() - 6))
 
-    def begin(site, expected, callback, *, check=True):
+    def begin(site, expected, callback, *, check=True, argument=b""):
         hook = address()
         replace(binary, site, expected,
                 b"\xe9" + struct.pack("<i", hook - site - 5) + b"\x90" * (len(expected) - 5))
@@ -208,12 +208,12 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
         has_game_argument = callback.startswith("TxkStart")
         if has_game_argument:
             code.extend(bytes.fromhex("ff b0") + struct.pack("<i", 0x59381c - pe.base - here))
-        elif callback == "TxkRetainPlayerDraw":
-            code.extend(b"\x56")  # ESI is the player whose draw list the stock right eye frees.
+        else:
+            code.extend(argument)
         index = imports.index(callback)
         code.extend(bytes.fromhex("ff 90") + struct.pack("<i", iat + 4 * index - here))
-        if has_game_argument or callback == "TxkRetainPlayerDraw":
-            code.extend(bytes.fromhex("83 c4 04"))
+        if has_game_argument or argument:
+            code.extend(bytes((0x83, 0xc4, 4 if has_game_argument else 4 * len(argument))))
         if check:
             code.extend(bytes.fromhex("85 c0"))
 
@@ -228,8 +228,8 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
             code.extend(bytes.fromhex("8d 64 24") + bytes((pop_bytes,)))
         jump(site + 5)
 
-    def guarded_eye_branch(site, test, target, expected):
-        begin(site, expected, "TxkIsSimulation")
+    def guarded_eye_branch(site, test, target, expected, callback="TxkIsSimulation"):
+        begin(site, expected, callback)
         # Skip only the state advance. Eye selection for the actual draw is unchanged.
         code.extend(bytes.fromhex("75 07 61 9d"))
         jump(target)
@@ -254,7 +254,8 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
         branch(0x85, skip)
         jump(update)
 
-    start_callback = "TxkStart" + ("Desktop" if desktop else "") + ("Gameplay" if gameplay else "") + "Pass"
+    display = "Desktop" if desktop else ""
+    start_callback = f"TxkStartAdaptive{display}GameplayPass" if gameplay else f"TxkStart{display}Pass"
     guarded_call(0x480a81, 0x431e80, callback=start_callback)
     if desktop and gameplay:
         site, target = 0x480a8e, 0x47ec80
@@ -262,8 +263,17 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
         code.extend(bytes.fromhex("61 9d"))
         code.extend(b"\xe8" + struct.pack("<i", target - address() - 5))
         jump(site + 5)
-    guarded_call(0x4362ee, 0x438890)  # first background animation
-    guarded_call(0x4362f9, 0x438890)  # second background animation
+    def background_update(site, target, name):
+        expected = b"\xe8" + struct.pack("<i", target - site - 5)
+        begin(site, expected, name, check=False, argument=b"\x56")  # ESI is the object.
+        code.extend(bytes.fromhex("61 9d"))
+        jump(site + 5)
+
+    for site in (0x4362ee, 0x4362f9):
+        if gameplay:
+            background_update(site, 0x438890, "TxkBackgroundVectors")
+        else:
+            guarded_call(site, 0x438890)
     guarded_call(0x436ecc, 0x437270)  # title clock, input and transitions
     guarded_call(0x480c55, 0x47fae0, target=controller_hook)
     guarded_eye_branch(0x4339e3, bytes.fromhex("85 c9"), 0x433c06,
@@ -273,6 +283,30 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
     if not gameplay:
         return
 
+    guarded_call(0x4320d3, 0x431d20, callback="TxkUseStockBackgroundUpdate", pop_bytes=4)
+    background_update(0x44f020, 0x451840, "TxkBackgroundOscillators")
+    guarded_eye_branch(0x44f05d, bytes.fromhex("f6 41 64 01"), 0x44f0ce,
+                       bytes.fromhex("f6 41 64 01 75 6b"), callback="TxkBackgroundReferenceSample")
+
+    # Substitute just the address of the trail endpoint. The native draw still
+    # converts and submits the original geometry, with live XYZ in the particle.
+    site = 0x44f23d
+    expected = bytes.fromhex("8d 44 76 2a dd 04 c7 8d 04 c7")
+    begin(site, expected, "TxkBackgroundTrail", check=False, argument=b"\x56\x57")
+    code.extend(bytes.fromhex("89 44 24 1c 61 9d dd 00"))  # Return pointer in saved EAX, then FLD [EAX].
+    jump(site + len(expected))
+
+    # The procedural layer's random sway is sampled on the same reference
+    # boundaries as particle trails. Its continuously integrated motion starts at 438923.
+    site = 0x4388a3
+    expected = bytes.fromhex("e8 1c c4 07 00")
+    begin(site, expected, "TxkBackgroundReferenceSample")
+    code.extend(bytes.fromhex("75 07 61 9d"))
+    jump(0x438923)
+    code.extend(bytes.fromhex("61 9d"))
+    code.extend(b"\xe8" + struct.pack("<i", 0x4b4cc4 - address() - 5))
+    jump(site + 5)
+
     guarded_call(0x43446c, 0x414500, pop_bytes=4)  # Generate the player's effect geometry once.
     guarded_call(0x434eba, 0x4052c0)  # Advance HUD events before drawing them.
     guarded_store(0x434252, bytes.fromhex("49 89 8b 88 73 00 00"))  # World effect countdown.
@@ -281,7 +315,7 @@ def add_independent_render_hooks(binary, pe, iat, imports, code, controller_hook
     guarded_store(0x44cd55, bytes.fromhex("c7 47 14 00 00 00 00"), "TxkEndParticleLists")
     guarded_store(0x44cddb, bytes.fromhex("c7 47 08 00 00 00 00"), "TxkEndParticleLists")
 
-    begin(0x417f18, bytes.fromhex("80 7d 08 00 75 44"), "TxkRetainPlayerDraw")
+    begin(0x417f18, bytes.fromhex("80 7d 08 00 75 44"), "TxkRetainPlayerDraw", argument=b"\x56")
     code.extend(bytes.fromhex("74 07 61 9d"))
     jump(0x417f62)  # Keep the list until the next simulation tick.
     code.extend(bytes.fromhex("61 9d 80 7d 08 00"))
@@ -304,6 +338,9 @@ def patch(binary, isolate_score=False, *, stock_widths=False, vr_controls=False,
     pe = PeLayout(binary)
     detours = () if desktop else DETOURS
     imports = [name for _, _, name in detours]
+    factory = "_TxkCreateGraphicsFactory@8"
+    if not desktop:
+        imports.append(factory)
     if isolate_score:
         imports.extend(("TxkScoreDrawBegin", "TxkScoreDrawEnd"))
     if vr_controls:
@@ -319,8 +356,10 @@ def patch(binary, isolate_score=False, *, stock_widths=False, vr_controls=False,
     if independent_render:
         imports.extend(("TxkStartDesktopPass" if desktop else "TxkStartPass", "TxkIsSimulation"))
     if independent_gameplay:
-        imports.extend(("TxkStartDesktopGameplayPass" if desktop else "TxkStartGameplayPass",
-                        "TxkRetainPlayerDraw", "TxkEndParticleLists"))
+        imports.extend(("TxkStartAdaptiveDesktopGameplayPass" if desktop else "TxkStartAdaptiveGameplayPass",
+                        "TxkRetainPlayerDraw", "TxkEndParticleLists",
+                        "TxkUseStockBackgroundUpdate", "TxkBackgroundReferenceSample",
+                        "TxkBackgroundVectors", "TxkBackgroundOscillators", "TxkBackgroundTrail"))
         if desktop:
             imports.append("TxkPrepareDesktopDraw")
     iat = add_bridge_imports(pe, imports) if imports else None
@@ -331,6 +370,10 @@ def patch(binary, isolate_score=False, *, stock_widths=False, vr_controls=False,
         code.extend(b"\xe8\0\0\0\0\x58\xff\xa0" + struct.pack("<i", iat + 4 * i - (stub + 5)))
         displacement = pe.base + stub - (address + 5)
         replace(binary, address, bytes.fromhex(expected), b"\xe9" + struct.pack("<i", displacement))
+    if not desktop:
+        factory_iat = pe.base + iat + 4 * imports.index(factory)
+        replace(binary, 0x4784ee, bytes.fromhex("ff 15 78 23 4d 00"),
+                b"\xff\x15" + struct.pack("<I", factory_iat))
     if isolate_score:
         add_score_capture_hook(binary, pe, iat, code)
     controller_hook = None
@@ -403,7 +446,7 @@ def main():
     parser.add_argument("--independent-render", action="store_true",
                         help="try independent rendering in the title scene")
     parser.add_argument("--independent-gameplay", action="store_true",
-                        help="stage the experimental in-level draw path for verification")
+                        help="run title and gameplay rendering independently of gameplay ticks")
     parser.add_argument("--halo-texture", type=Path, help="use this DDS for the shared halo mask")
     parser.add_argument("--full-game", action="store_true", help="enable progression and completion across all 100 stages")
     parser.add_argument("--desktop", action="store_true", help="stage a native fullscreen executable")
