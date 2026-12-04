@@ -1,4 +1,4 @@
-#TxK-VR-Demo-OpenXR-and-2D-Mod
+# TxK VR Demo - OpenXR and 2D Mod
 
 TxK Launcher modifies the 2015 TxK VR demo with broad headset support through OpenXR, native fullscreen monitor play, and unlocked campaign content. It also contains corrections to support variable framerates and resolutions. 
 
