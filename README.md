@@ -1,5 +1,7 @@
 # TxK VR Demo - OpenXR and 2D Mod
 
+![TxK title screen in desktop mode with a glowing vector tunnel behind the logo](docs/title-screen.png)
+
 TxK Launcher modifies the 2015 TxK VR demo with broad headset support through OpenXR, native fullscreen monitor play, and unlocked campaign content. It also contains corrections to support variable framerates and resolutions. 
 
 The TxK VR demo was originally exclusive to pre-release Oculus Rift dev kits. As the title was cancelled not long after due to IP disputes, and later developed into the heavily reworked Tempest 4000, this demo remains the only artifact of this version of the game. This Launcher aims to preserve

@@ -19,6 +19,7 @@ $files = [ordered]@{
     'TxKLauncher.exe' = $launcher
     'TxKLauncher.halo.dds' = (Join-Path $PSScriptRoot 'TxKLauncher.halo.dds')
     'README.md' = (Join-Path $root 'README.md')
+    'docs/title-screen.png' = (Join-Path $root 'docs/title-screen.png')
     'THIRD-PARTY-NOTICES.md' = (Join-Path $root 'THIRD-PARTY-NOTICES.md')
     'licenses/OpenXR-LICENSE.txt' = (Join-Path $root 'licenses/OpenXR-LICENSE.txt')
     'licenses/OpenXR-MIT.txt' = (Join-Path $root 'licenses/OpenXR-MIT.txt')
