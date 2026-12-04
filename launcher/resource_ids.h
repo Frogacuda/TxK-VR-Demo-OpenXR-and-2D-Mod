@@ -1,0 +1,8 @@
+#pragma once
+
+#define IDR_DESKTOP_PATCH 101
+#define IDR_VR_PATCH 102
+#define IDR_VECTOR_PATCH 103
+#define IDR_DESKTOP_MANIFEST 104
+#define IDR_GAME_BRIDGE 105
+#define IDR_OPENXR_HOST 106

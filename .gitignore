@@ -1,0 +1,15 @@
+/build*/
+/out/
+/dist/
+/Game/
+__pycache__/
+*.pyc
+*.log
+*.dat
+*.zip
+*.bundle
+*.patch
+*.dll
+*.exe
+*.cso
+.vs/
