@@ -56,6 +56,18 @@ struct GameFeed::State {
     bool finished = false;
     RenderSize size;
 
+    void recordExit() {
+        if (finished) return;
+        DWORD exitCode = 0;
+        if (!GetExitCodeProcess(process.get(), &exitCode)) {
+            throw std::runtime_error("Read TxK exit status");
+        }
+        std::fprintf(stderr, "TxK exited (0x%08lx)\n", exitCode);
+        if (exitCode != 0) throw std::runtime_error("TxK game process stopped unexpectedly");
+        pending = false;
+        finished = true;
+    }
+
     ~State() {
         if (process) {
             SetEvent(stop.get());
@@ -189,14 +201,7 @@ bool GameFeed::receive(DWORD waitMs) {
     const DWORD result = WaitForMultipleObjects(2, events, FALSE, waitMs);
     if (result == WAIT_TIMEOUT) return false;
     if (result == WAIT_OBJECT_0 + 1) {
-        DWORD exitCode = 0;
-        if (!GetExitCodeProcess(s.process.get(), &exitCode)) {
-            throw std::runtime_error("Read TxK exit status");
-        }
-        std::fprintf(stderr, "TxK exited (0x%08lx)\n", exitCode);
-        if (exitCode != 0) throw std::runtime_error("TxK stopped before submitting a frame");
-        s.pending = false;
-        s.finished = true;
+        s.recordExit();
         return false;
     }
     if (result != WAIT_OBJECT_0) throw std::runtime_error("Wait for TxK frame");
@@ -231,7 +236,12 @@ bool GameFeed::receive(DWORD waitMs) {
 }
 
 ID3D11Texture2D* GameFeed::resolved() const { return state->filtered.Get(); }
-bool GameFeed::finished() const { return state->finished; }
+bool GameFeed::finished() const {
+    if (!state->finished && WaitForSingleObject(state->process.get(), 0) == WAIT_OBJECT_0) {
+        state->recordExit();
+    }
+    return state->finished;
+}
 
 bool GameFeed::saveResolvedFrame(const wchar_t* path, DXGI_FORMAT format) const {
     const auto& s = *state;

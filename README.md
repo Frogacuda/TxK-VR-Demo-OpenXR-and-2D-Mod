@@ -13,6 +13,8 @@ The hardware line shows the headset name reported by OpenXR. Use **Refresh** aft
 
 In VR, press **LB** to recenter your position and heading. **Start** pauses and resumes gameplay, and **Y** quits from the title screen.
 
+When OpenXR puts the headset session on standby, TxK suspends gameplay and audio. Put the headset back on to continue the same run.
+
 Gameplay defaults to 60 ticks per second in VR and Monitor mode. Rendering follows the display refresh rate.
 
 ## Direct launch

@@ -87,6 +87,9 @@ struct Projection {
     DXGI_FORMAT swapchainFormat = DXGI_FORMAT_UNKNOWN;
     bool captureKeyDown = false;
     bool outstanding = false;
+    bool discardOutstanding = false;
+    bool hasImage = false;
+    bool presenting = false;
     bool running = false;
     bool finished = false;
     unsigned received = 0;
@@ -153,6 +156,20 @@ struct Projection {
         }
     }
 
+    void setPresenting(bool enabled) {
+        if (presenting == enabled) return;
+        presenting = enabled;
+        if (game) game->setPresenting(enabled);
+        if (!enabled) {
+            // Keep the producer and any in-flight request alive. Its reply
+            // still needs to release the shared texture before a new request.
+            discardOutstanding = outstanding;
+            hasImage = false;
+            reportedPeriod = 0;
+            reportDelivery(false, false);
+        }
+    }
+
     void poll() {
         for (;;) {
             XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
@@ -160,6 +177,7 @@ struct Projection {
             if (result == XR_EVENT_UNAVAILABLE) return;
             check(result, "Poll TxK OpenXR events");
             if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+                setPresenting(false);
                 finished = true;
                 return;
             }
@@ -173,10 +191,13 @@ struct Projection {
                 check(xrBeginSession(session, &begin), "Begin TxK OpenXR session");
                 running = true;
             } else if (change.state == XR_SESSION_STATE_STOPPING) {
+                setPresenting(false);
                 check(xrEndSession(session), "End TxK OpenXR session");
-                finished = true;
-                return;
+                running = false;
+            } else if (change.state == XR_SESSION_STATE_SYNCHRONIZED || change.state == XR_SESSION_STATE_IDLE) {
+                setPresenting(false);
             } else if (change.state == XR_SESSION_STATE_LOSS_PENDING || change.state == XR_SESSION_STATE_EXITING) {
+                setPresenting(false);
                 finished = true;
                 return;
             }
@@ -186,6 +207,10 @@ struct Projection {
     void receive(DWORD timeout) {
         if (!outstanding || !game->receive(timeout)) return;
         outstanding = false;
+        if (discardOutstanding) {
+            discardOutstanding = false;
+            return;
+        }
         displayed = requested;
         ++received;
     }
@@ -289,8 +314,8 @@ struct Projection {
         const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
         bool fresh = false;
         try {
-            if (game) game->setPresenting(showing && state.shouldRender);
-            if (showing && state.shouldRender) {
+            setPresenting(showing && state.shouldRender);
+            if (presenting) {
                 const unsigned previous = received;
                 receive(0);
                 if (!outstanding) request(state.predictedDisplayTime, device, executable);
@@ -307,9 +332,10 @@ struct Projection {
                         request(state.predictedDisplayTime + state.predictedDisplayPeriod, device, executable);
                     }
                     for (unsigned eye = 0; eye < swapchains.size(); ++eye) copyEye(eye);
+                    hasImage = true;
                     fresh = true;
                 }
-                if (received) {
+                if (hasImage) {
                     for (int eye = 0; eye < 2; ++eye) {
                         auto& layer = layers[eye];
                         layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -357,10 +383,19 @@ int presentTxk(XrInstance instance, XrSession session, ID3D11Device* device,
     while (!projection.finished) {
         projection.poll();
         if (projection.finished) break;
-        if ((!started || seconds || exiting) && Clock::now() >= deadline) {
+        const auto now = Clock::now();
+        // Untimed launches can wait for the headset to be worn at startup.
+        if (!started && !seconds && !exiting && !projection.presenting) deadline = now + 25s;
+        if ((!started || seconds || exiting) && now >= deadline) {
             if (!projection.running || exiting) break;
             std::fprintf(stderr, "%s\n", started ? "TxK play timer expired." : "Timed out waiting for the first TxK frame.");
             check(xrRequestExitSession(session), "Request TxK session exit");
+            exiting = true;
+            deadline = Clock::now() + 5s;
+        }
+        if (!exiting && projection.game && projection.game->finished()) {
+            if (!projection.running) break;
+            check(xrRequestExitSession(session), "End OpenXR session after TxK quit");
             exiting = true;
             deadline = Clock::now() + 5s;
         }
@@ -369,11 +404,6 @@ int presentTxk(XrInstance instance, XrSession session, ID3D11Device* device,
             continue;
         }
         projection.frame(!exiting, device, executable);
-        if (!exiting && projection.game && projection.game->finished()) {
-            check(xrRequestExitSession(session), "End OpenXR session after TxK quit");
-            exiting = true;
-            deadline = Clock::now() + 5s;
-        }
         if (!started && !exiting && projection.submitted) {
             started = true;
             if (seconds) deadline = Clock::now() + std::chrono::seconds(seconds);

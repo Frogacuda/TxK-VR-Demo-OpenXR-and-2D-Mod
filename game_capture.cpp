@@ -125,6 +125,7 @@ int gameCommandLineRate() {
 
 struct LiveGame {
     using Clock = std::chrono::steady_clock;
+    using MixerControl = int (WINAPI*)(void*);
     const int gameplayHz = gameCommandLineRate();
     const std::chrono::nanoseconds tickPeriod = std::chrono::nanoseconds(1'000'000'000) / gameplayHz;
 
@@ -136,6 +137,9 @@ struct LiveGame {
     HANDLE offeredTexture = nullptr;
     HANDLE presenting = nullptr;
     HANDLE tickTimer = nullptr;
+    void* audioSystem = nullptr;
+    MixerControl suspendMixer = nullptr;
+    MixerControl resumeMixer = nullptr;
     Clock::time_point nextTick{};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11Texture2D> filter;
@@ -251,7 +255,11 @@ struct LiveGame {
         auto status = WaitForMultipleObjects(2, events, FALSE, 0);
         if (status == WAIT_TIMEOUT) {
             nextTick = {};
+            const bool mixerSuspended = audioSystem && suspendMixer && resumeMixer &&
+                                        suspendMixer(audioSystem) == 0;
             status = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            // A stopped game also needs an active mixer for normal shutdown.
+            if (mixerSuspended) resumeMixer(audioSystem);
         }
         if (status == WAIT_OBJECT_0) PostQuitMessage(0);
     }
@@ -973,6 +981,11 @@ BRIDGE_EXPORT int WINAPI TxkInitAudio(void* system, int channels, unsigned flags
         if (log) std::fprintf(log.get(), "Headset audio initialization failed (%d). Retrying the default.\n", result);
         selected = -1;
         result = init(system, channels, flags, driverData);
+    }
+    if (result == 0) {
+        live.audioSystem = system;
+        live.suspendMixer = reinterpret_cast<LiveGame::MixerControl>(GetProcAddress(fmod, "FMOD_System_MixerSuspend"));
+        live.resumeMixer = reinterpret_cast<LiveGame::MixerControl>(GetProcAddress(fmod, "FMOD_System_MixerResume"));
     }
 
     if (log) {
