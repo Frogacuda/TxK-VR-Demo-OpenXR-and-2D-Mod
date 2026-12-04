@@ -1,6 +1,9 @@
-# TxK Launcher
+#TxK-VR-Demo-OpenXR-and-2D-Mod
 
-TxK Launcher adds OpenXR and native fullscreen monitor play to the January 2015 Windows build of Llamasoft’s TxK VR demo. The local patch restores progression through stage 100 and keeps gameplay on a 75 Hz clock while rendering follows the display.
+TxK Launcher modifies the 2015 TxK VR demo with broad headset support through OpenXR, native fullscreen monitor play, and unlocked campaign content. It also contains corrections to support variable framerates and resolutions. 
+
+The TxK VR demo was originally exclusive to pre-release Oculus Rift dev kits. As the title was cancelled not long after due to IP disputes, and later developed into the heavily reworked Tempest 4000, this demo remains the only artifact of this version of the game. This Launcher aims to preserve
+that artifact by making it accessible to more players in both its VR form and its intended 2D version. 
 
 Extract the Windows x64 ZIP and open **TxKLauncher.exe**. Select **Locate TxK Demo…** and choose your installed or extracted January 16, 2015 demo folder containing `TxK-DK2.exe`. Select **VR** or **Monitor**, then choose **Play**. The launcher creates a separate patched copy from your files.
 
